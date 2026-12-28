@@ -1,6 +1,6 @@
 # Remove LUKS from Omarchy
 
-Tested on this machine: Omarchy 4.6.3 (systemd-boot UKI), root `/dev/nvme0n1p9` (btrfs UUID `ab718b83-13a4-48f0-b11d-e17606f4e54b`), `/boot` on `/dev/nvme0n1p7`, `/efi` on `/dev/nvme0n1p6`. Run everything from the live recovery system (Limine/CachyOS on p4).
+Tested on this machine: Omarchy 4.6.3 (systemd-boot UKI), root `/dev/nvme0n1p9` (btrfs UUID `ab718b83-13a4-48f0-b11d-e17606f4e54b`), `/home` on `/dev/nvme0n1p10` (btrfs UUID `3b7c428f-6fca-4352-9a9a-f2d104788ad3`), `/boot` on `/dev/nvme0n1p7`, `/efi` on `/dev/nvme0n1p6`. Run everything from the live recovery system (Limine/CachyOS on p4).
 
 ## 1. Decrypt the root partition
 
@@ -90,11 +90,11 @@ cat /mnt/omarchy/@/var/lib/omarchy/initcpio.sha256
 ## 4. Boot Omarchy and clean up
 
 ### 4.1 Boot the new UKI
-- **What:** Unmounts everything, sets `Omarchy Boot` (`0000`) as the one-time next boot entry, and reboots.
-- **Keep in mind:** Firmware order starts with `0002 Limine` (recovery), then `0000 Omarchy Boot` — why a normal reboot lands back in recovery. Pick "Omarchy Boot" in the menu, or use these commands; after it boots, make it permanent with `sudo efibootmgr -o 0000,0002,0001,0008,9999`.
+- **What:** Unmounts everything, makes `Omarchy Boot` (`0000`) first in the firmware boot order, and reboots.
+- **Keep in mind:** On this machine the order is set to `0000,0002,0001,0008,9999` (Omarchy first, Limine recovery `0002` second). For a one-time test instead use `sudo efibootmgr -n 0000`.
 ```bash
 sudo umount -R /mnt/omarchy
-sudo efibootmgr -n 0000
+sudo efibootmgr -o 0000,0002,0001,0008,9999
 sudo reboot
 ```
 
@@ -107,3 +107,34 @@ cat /proc/cmdline
 sudo cryptsetup isLuks /dev/nvme0n1p9 || echo "LUKS removed"
 sudo rm -rf /opt/luks-backup /opt/luks-p9-backup /opt/luks-header-backup.img /opt/luks-header-temp.img /opt/omarchy.img /tmp/luks-header
 ```
+
+## 5. Moving `/home` to `nvme0n1p10` (new home partition)
+
+### 5.1 Copy the old home to p10
+- **What:** Mounts p10 at `/mnt/windows` and copies the old `ayu` home (`@home` subvolume on p9) onto p10.
+- **Keep in mind:** Check `lsblk -f` first — p10 is the new `omarchy_home` btrfs partition (`3b7c428f-6fca-4352-9a9a-f2d104788ad3`). The trailing slash on the source copies the *contents* of `ayu/` into `/mnt/windows/ayu/`.
+```bash
+sudo mkdir -p /mnt/windows
+sudo mount /dev/nvme0n1p10 /mnt/windows
+sudo rsync -a --progress /mnt/omarchy/@home/ayu/ /mnt/windows/ayu/
+```
+
+### 5.2 Fix ownership on the new home
+- **What:** Makes p10's top level `root:root 755` (like a normal `/home`) and gives `ayu` ownership of their home directory and files.
+- **Keep in mind:** Use `ayu:ayu` (user *and* group) — `chown ayu` alone leaves the group as `root`. Don't recursively chown the p10 top level to `ayu`, only `/mnt/windows/ayu`.
+```bash
+sudo chown root:root /mnt/windows
+sudo chmod 755 /mnt/windows
+sudo chown -R ayu:ayu /mnt/windows/ayu
+ls -ld /mnt/windows /mnt/windows/ayu
+```
+
+### 5.3 Point fstab `/home` at p10
+- **What:** Replaces the `/home` line in `/mnt/omarchy/@/etc/fstab` with the p10 UUID and no subvolume option (works whether it still has `subvol=@home` or already uses p10 with a trailing comma).
+- **Keep in mind:** There must be no trailing comma in the options (`noatime,compress=zstd:1`, not `zstd:1,`). Back up fstab first; keep the `btrfs` type and `0 0` dump/pass fields.
+```bash
+sudo cp /mnt/omarchy/@/etc/fstab /mnt/omarchy/@/etc/fstab.bak
+sudo sed -i -E 's|^UUID=.*[[:space:]]/home[[:space:]]+btrfs.*|UUID=3b7c428f-6fca-4352-9a9a-f2d104788ad3  /home                  btrfs  noatime,compress=zstd:1               0 0|' /mnt/omarchy/@/etc/fstab
+grep -n ' /home ' /mnt/omarchy/@/etc/fstab
+```
+
